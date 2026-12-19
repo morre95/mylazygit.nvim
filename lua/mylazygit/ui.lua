@@ -98,7 +98,11 @@ local function set_buffer_lines(buf, lines, opts)
 	end
 
 	opts = opts or {}
-	local content = (lines and #lines > 0) and lines or { "" }
+	-- systemlist() hands a NUL byte over as "\n" inside a line, which the buffer
+	-- API rejects; it takes "\0" for that byte and shows it as ^@.
+	local content = vim.tbl_map(function(line)
+		return (line:gsub("\n", "\0"))
+	end, (lines and #lines > 0) and lines or { "" })
 
 	vim.api.nvim_set_option_value("modifiable", true, { buf = buf })
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, content)

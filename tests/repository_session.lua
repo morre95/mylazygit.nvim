@@ -2387,6 +2387,26 @@ test('UI snapshots and actions stay in the original repository after repeated op
   ui.close()
 end)
 
+test('preview renders a text diff that contains NUL bytes', function()
+  local alice = git.session(a)
+  -- Git only scans the first 8000 bytes for NUL, so a later one still yields a text diff.
+  local padding = string.rep('padding\n', 1200)
+  local function write(tail)
+    local file = assert(io.open(a .. '/late-nul.dat', 'wb'))
+    file:write(padding, tail); file:close()
+  end
+  write('before\0nul\n')
+  assert(alice.stage('late-nul.dat')); assert(alice.commit('Add late NUL'))
+  write('after\0nul\n')
+  local plugin, ui = require('mylazygit'), require('mylazygit.ui')
+  vim.api.nvim_set_current_dir(a); plugin.open()
+  ui.focus_preview()
+  local preview = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  assert(preview:find('-before\0nul', 1, true), 'Preview shows the removed line with its NUL byte')
+  assert(preview:find('+after\0nul', 1, true), 'Preview shows the added line with its NUL byte')
+  ui.close()
+end)
+
 test('temporary checkout return is retained per worktree across cwd changes and reopen', function()
   local plugin, ui = require('mylazygit'), require('mylazygit.ui')
   local alice, bob = git.session(a), git.session(b)
