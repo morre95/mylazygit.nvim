@@ -1534,14 +1534,8 @@ function M.fetch(remote)
 	return ok, output
 end
 
-function M.log(limit)
-	limit = limit or -1
-	local ok, output = system({
-		"log",
-		-- string.format("-n%d", limit),
-		string.format("--max-count=%d", limit),
-		"--pretty=format:%h%x01%s",
-	})
+local function log_entries(limit, selection)
+	local ok, output = system(vim.list_extend({ "log", string.format("--max-count=%d", limit or -1), "--pretty=format:%h%x01%s" }, selection or {}))
 	if not ok then
 		return {}
 	end
@@ -1559,6 +1553,16 @@ function M.log(limit)
 		end
 	end
 	return entries
+end
+
+function M.log(limit)
+	return log_entries(limit)
+end
+
+--- HEAD, HEAD~1, HEAD~2 and so on: the one line of history that HEAD~N counts along.
+--- Commits a merge brought in are left out; they belong to their merge commit.
+function M.first_parent_log(limit)
+	return log_entries(limit, { "--first-parent" })
 end
 
 --- The complete message of the newest commit, one entry per line.

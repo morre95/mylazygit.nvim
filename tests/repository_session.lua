@@ -2757,6 +2757,29 @@ test('input prompt pre-fills text outside ASCII unchanged', function()
   io.stderr:write('\n')
   equal(received, default, 'Pre-filled text reaches the callback unchanged')
 end)
+test('squash picker lists the line of history its count runs along, also past a merge commit', function()
+  local alice = git.session(a)
+  local function commit(name) vim.fn.writefile({ name }, a .. '/' .. name); assert(alice.stage(name)); assert(alice.commit(name)) end
+  commit('one')
+  assert(alice.switch_create('side')); commit('side'); assert(alice.switch('main'))
+  commit('two')
+  command(a, { 'merge', '--no-ff', '-m', 'Merge side', 'side' })
+  commit('three')
+  local base, tree = command(a, { 'rev-parse', 'HEAD~3' }), command(a, { 'rev-parse', 'HEAD^{tree}' })
+  local plugin, ui = require('mylazygit'), require('mylazygit.ui')
+  vim.api.nvim_set_current_dir(a); plugin.open()
+  local old_confirm, old_select, old_input, offered = vim.fn.confirm, vim.ui.select, vim.ui.input
+  vim.fn.confirm = function() return 1 end
+  vim.ui.select = function(items, _, cb) offered = items; cb(items[3]) end
+  vim.ui.input = function(opts, cb) cb(opts.default) end
+  action('gss')
+  equal(vim.tbl_map(function(item) return item.message end, offered), { 'three', 'Merge side', 'two', 'one', 'Initial' }, 'Each row is the commit that many steps back from HEAD')
+  equal(command(a, { 'rev-parse', 'HEAD~1' }), base, 'Choosing the third row squashes exactly the three rows shown')
+  equal(command(a, { 'rev-parse', 'HEAD^{tree}' }), tree, 'Squash keeps the content, including what the merge brought in')
+  equal(command(a, { 'log', '-1', '--format=%s' }), 'two | Merge side | three', 'Default message names the squashed rows')
+  vim.fn.confirm, vim.ui.select, vim.ui.input = old_confirm, old_select, old_input
+  ui.close()
+end)
 test('cleanup squash hook failure restores original index and preserves formatter output', function()
   local alice = git.session(a)
   assert(alice.switch_create('topic')); command(a, { 'push', '-u', 'origin', 'topic' })

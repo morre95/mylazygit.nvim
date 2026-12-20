@@ -767,7 +767,8 @@ local function squash_commits()
 		return
 	end
 
-	local entries = git.log(config.max_commit_lines)
+	-- Row N must be HEAD~(N-1): squash counts commits along the first-parent line.
+	local entries = git.first_parent_log(config.max_commit_lines)
 	if vim.tbl_isempty(entries) then
 		notify("No commits found to squash", vim.log.levels.WARN)
 		return
@@ -1897,7 +1898,7 @@ keymap_mappings = {
 		group = "Commits",
 		rhs = squash_commits,
 		desc = "Squash commits",
-		explain = "Combine recent commits into one, including existing staged changes. Select the oldest included commit (the root cannot be included), explicitly choose private cleanup or Rewrite for published history, then edit the message.\nUnknown publication evidence and protected published branches are refused. Cancellation preserves refs and index; a failed commit restores the original branch tip and staged work. Publish private work with P; published cleanup uses gPF with the pre-cleanup reviewed lease.",
+		explain = "Combine recent commits into one, including existing staged changes. Select the oldest included commit (the root cannot be included); the list follows the branch's own line of history, and commits a merge brought in are squashed with their merge commit. Explicitly choose private cleanup or Rewrite for published history, then edit the message.\nUnknown publication evidence and protected published branches are refused. Cancellation preserves refs and index; a failed commit restores the original branch tip and staged work. Publish private work with P; published cleanup uses gPF with the pre-cleanup reviewed lease.",
 	},
 	{
 		lhs = "gct",

@@ -92,7 +92,7 @@ Key | Action
 `c` | Commit staged changes
 `aic` | Generate AI commit message from staged diff and commit (OpenRouter)
 `A` | Review and amend latest commit (includes staged changes; the prompt edits the subject line and keeps the rest of the message)
-`gss` | Review and squash a range of recent commits into one
+`gss` | Review and squash a range of recent commits into one (the list follows the branch's own line of history; commits a merge brought in go with their merge commit)
 `gct` | Temporarily detach and checkout selected commit
 `gcr` | Return to branch/commit from temporary checkout
 `p` | Pull with rebase from the current branch upstream (full remote source ref)
