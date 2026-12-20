@@ -6,6 +6,31 @@ local cleanup_reviews = {}
 -- Interrupted integration plans exist only in this editor process.
 local workflows = {}
 
+local path_escapes = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v" }
+
+--- Git prints a path as a C string literal when it holds a quote, a backslash, a control
+--- character or, by default, a non-ASCII byte. Return the path as it is on disk.
+local function unquote_path(path)
+	local quoted = path:match('^"(.*)"$')
+	if not quoted then return path end
+	return (quoted:gsub("\\(.)(%d?%d?)", function(first, digits)
+		if first:match("%d") then return string.char(tonumber(first .. digits, 8)) end
+		return (path_escapes[first] or first) .. digits
+	end))
+end
+
+--- The path a short status line names; for a rename or copy ("old -> new"), the new one.
+--- Short status also quotes a name that holds a space, so outside quotes " -> " separates.
+local function status_path(field)
+	local origin_end = 0
+	if field:sub(1, 1) == '"' then
+		-- Blank out escaped characters so the next quote is the closing one.
+		origin_end = field:gsub("\\.", "  "):find('"', 2, true) or #field
+	end
+	local arrow = field:find(" -> ", origin_end + 1, true)
+	return unquote_path(arrow and field:sub(arrow + 4) or field)
+end
+
 local function create_session(cwd)
 local M = {}
 local function pack(...) return { n = select("#", ...), ... } end
@@ -1631,20 +1656,10 @@ end
 function M.parse_status()
 	local status = {}
 	for _, line in ipairs(M.status()) do
-		local staged = line:sub(1, 1)
-		local unstaged = line:sub(2, 2)
-		local file = trim(line:sub(4))
-
-		-- Handle renamed/copied files: "R  old -> new" or "C  old -> new"
-		local arrow_pos = file:find(" -> ", 1, true)
-		if arrow_pos and (staged == "R" or staged == "C") then
-			file = trim(file:sub(arrow_pos + 4))
-		end
-
 		table.insert(status, {
-			staged = staged,
-			unstaged = unstaged,
-			file = file,
+			staged = line:sub(1, 1),
+			unstaged = line:sub(2, 2),
+			file = status_path(line:sub(4)),
 		})
 	end
 	return status
@@ -1864,7 +1879,7 @@ function M.repository_state()
 		if path and (vim.uv or vim.loop).fs_stat(path) then operation, operation_id = entry[2], operation_identity(path); break end
 	end
 	return { head = head_ok and head[1] or nil, branch = branch_ok and branch[1] or nil, index = table.concat(index, "\n"), status = status, unstaged = table.concat(unstaged, "\n"),
-		refs = refs, conflicts = conflicts_ok and conflicts or {}, conflicts_known = conflicts_ok, operation = operation, operation_id = operation_id, workflow = workflows[key] and vim.deepcopy(workflows[key].progress) or nil, running = reservations[key] and reservations[key].action or nil }
+		refs = refs, conflicts = conflicts_ok and vim.tbl_map(unquote_path, conflicts) or {}, conflicts_known = conflicts_ok, operation = operation, operation_id = operation_id, workflow = workflows[key] and vim.deepcopy(workflows[key].progress) or nil, running = reservations[key] and reservations[key].action or nil }
 end
 
 local function recovery(state)
