@@ -250,8 +250,10 @@ function M.stage(paths)
 end
 
 function M.unstage(paths)
-        paths = type(paths) == "table" and paths or { paths }
-        return system(vim.list_extend({ "restore", "--staged" }, paths))
+	paths = type(paths) == "table" and paths or { paths }
+	-- Before the first commit there is no HEAD for restore to read from; reset empties the entries instead.
+	if not head_oid() then return system(vim.list_extend({ "reset", "-q", "--" }, paths)) end
+	return system(vim.list_extend({ "restore", "--staged" }, paths))
 end
 
 function M.restore(paths)
