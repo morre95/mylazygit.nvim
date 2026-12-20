@@ -1950,6 +1950,33 @@ test('AI commit and cancellation prompts retain the invocation repository', func
   equal(git.session(a).parse_status()[1].staged, ' ', 'AI cancellation unstages Alice')
   vim.fn.system, vim.ui.input = original_system, original_input
 end)
+test('AI commit sends a staged diff larger than one command-line argument and shortens overlong lines', function()
+  local alice, ai = git.session(a), require('mylazygit.ai')
+  local bin, original_path, original_input = root .. '/bin', vim.env.PATH, vim.ui.input
+  vim.fn.mkdir(bin, 'p')
+  -- Stands in for curl: keeps the request body it is given on stdin and answers like OpenRouter.
+  vim.fn.writefile({ '#!/bin/sh', 'cat > "' .. root .. '/request.json"',
+    [[printf '%s' '{"choices":[{"message":{"content":"describe large change"}}]}']] }, bin .. '/curl')
+  vim.fn.setfperm(bin .. '/curl', 'rwx------')
+  vim.env.PATH = bin .. ':' .. original_path
+  ai.setup({ api_key = 'test-placeholder' })
+  local lines = {}
+  for index = 1, 300 do lines[index] = string.rep('y', 900) end
+  lines[#lines + 1] = string.rep('x', 200000)
+  vim.fn.writefile(lines, a .. '/large.txt'); assert(alice.stage('large.txt'))
+  local suggestion
+  vim.ui.input = function(opts, submit) suggestion = opts.default; submit(opts.default) end
+  ai.generate_commit_message(alice)
+  vim.env.PATH, vim.ui.input = original_path, original_input
+  equal(suggestion, 'describe large change', 'Model suggestion reaches the confirmation prompt')
+  equal(alice.log(1)[1].message, 'describe large change', 'Large staged change is committed with the suggestion')
+  local body = table.concat(vim.fn.readfile(root .. '/request.json'), '\n')
+  assert(#body > 131072, 'Request exceeds the size of a single command-line argument')
+  local prompt = vim.json.decode(body).messages[2].content
+  assert(prompt:find('+' .. string.rep('y', 900) .. '\n', 1, true), 'Lines within the limit are sent whole')
+  assert(prompt:find('+' .. string.rep('x', 999) .. ' ... truncated 199001 bytes ...', 1, true), 'Overlong line keeps its start and says what was dropped')
+  assert(not prompt:find(string.rep('x', 1000), 1, true), 'Overlong line is not sent whole')
+end)
 test('AI confirmation refuses changed staged content and cancellation preserves another action’s index', function()
   local alice, ai = git.session(a), require('mylazygit.ai')
   ai.setup({ api_key = 'test-placeholder' })

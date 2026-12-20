@@ -186,9 +186,12 @@ require('mylazygit').setup({
     temperature = 0.3,
     max_tokens = 256,
     diff_max_lines = 400,
+    diff_max_line_length = 1000,
   },
 })
 ```
+
+Only the first `diff_max_lines` lines of the staged diff are sent, and a line longer than `diff_max_line_length` characters is shortened, so minified files and embedded data do not inflate the request.
 
 The floating buffer is read-only and safe to keep open while editing. MyLazyGit automatically redraws after every git action so the status never goes stale.
 
