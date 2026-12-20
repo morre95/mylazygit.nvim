@@ -13,6 +13,8 @@ local default_config = {
 	temperature = 0.2,
 	max_tokens = 200,
 	diff_max_lines = 400,
+	-- Minified code and embedded data put megabytes on one line; a commit message needs only its start.
+	diff_max_line_length = 1000,
 	request_timeout = 30,
 }
 
@@ -57,12 +59,20 @@ local function limit_lines(lines, max_lines)
 	return trimmed
 end
 
+local function shorten_line(line)
+	local kept = vim.fn.strcharpart(line, 0, config.diff_max_line_length)
+	if #kept == #line then
+		return line
+	end
+	return kept .. string.format(" ... truncated %d bytes ...", #line - #kept)
+end
+
 local function staged_diff(git)
 	local diff_lines = git.diff({ "--cached" })
 	if vim.tbl_isempty(diff_lines) then
 		return nil
 	end
-	return limit_lines(diff_lines, config.diff_max_lines or #diff_lines)
+	return vim.tbl_map(shorten_line, limit_lines(diff_lines, config.diff_max_lines or #diff_lines))
 end
 
 local function get_api_key()
@@ -203,10 +213,12 @@ local function call_openrouter(diff_text, strict_plain_text)
 		table.insert(cmd, tostring(config.request_timeout))
 	end
 
-	table.insert(cmd, "--data-raw")
-	table.insert(cmd, payload)
+	-- The body travels on stdin: a single command-line argument is limited to 128 KiB on Linux,
+	-- and a larger one stops curl from starting at all.
+	table.insert(cmd, "--data-binary")
+	table.insert(cmd, "@-")
 
-	local response = vim.fn.system(cmd)
+	local response = vim.fn.system(cmd, payload)
 	if vim.v.shell_error ~= 0 then
 		local err = vim.trim(response or "")
 		if err == "" then
