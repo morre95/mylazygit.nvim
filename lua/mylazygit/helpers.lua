@@ -1,5 +1,11 @@
 local M = {}
 
+--- The session announces only its own refusal to start an operation; every other failure
+--- is returned for the caller to report, exactly once.
+function M.is_unreported(result)
+	return not (result and result.status == "rejected")
+end
+
 -- Shared presentation for recovery from the main UI and conflict resolver.
 function M.recovery_lines(output, result)
 	local lines = vim.deepcopy(output or {})

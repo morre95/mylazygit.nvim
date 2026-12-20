@@ -552,9 +552,16 @@ function M.refresh()
 	ui.render(layout)
 end
 
+local function report_failure(output, result)
+	if helpers.is_unreported(result) then notify(table.concat(output or {}, "\n"), vim.log.levels.ERROR) end
+end
+
+--- fn returns the operation's ok, output and outcome.
 local function run_and_refresh(fn, success_msg)
-	local ok = fn()
-	if ok and success_msg then
+	local ok, output, result = fn()
+	if not ok then
+		report_failure(output, result)
+	elseif success_msg then
 		notify(success_msg)
 	end
 	M.refresh()
@@ -562,12 +569,14 @@ end
 
 local function run_async_and_refresh(async_fn, success_msg)
 	async_fn(function(ok, output, result)
-		if result and result.workflow then
+		if not ok and not helpers.is_unreported(result) then
+			-- The session already announced why it refused to start.
+		elseif result and result.workflow then
 			local lines = helpers.recovery_lines(output, result)
 			notify(table.concat(lines, "\n"), ok and vim.log.levels.INFO or vim.log.levels.WARN)
 		elseif ok and success_msg then
 			notify(success_msg)
-		elseif not ok and output and not (result and result.status == "rejected") then
+		elseif not ok and output then
 			notify(table.concat(output, "\n"), vim.log.levels.WARN)
 		end
 		M.refresh()
@@ -589,7 +598,7 @@ local function stage_file()
 		return
 	end
 	choose_files("Stage files", nil, function(files)
-		return select(1, git.stage(files))
+		return git.stage(files)
 	end, function(selection)
 		return string.format("Staged %d file(s)", #selection)
 	end)
@@ -600,7 +609,7 @@ local function stage_all()
 		return
 	end
 	run_and_refresh(function()
-		return select(1, git.stage({ "." }))
+		return git.stage({ "." })
 	end, "Staged all changes (git add .)")
 end
 
@@ -612,7 +621,7 @@ local function restore_file()
 	choose_files("Restore files", function(item)
 		return has_unstaged_change(item.unstaged) and not has_untracked_change(item.staged, item.unstaged)
 	end, function(files)
-		return select(1, git.restore(files))
+		return git.restore(files)
 	end, function(selection)
 		return string.format("Restored %d file(s)", #selection)
 	end)
@@ -651,7 +660,7 @@ local function restore_all_files()
 	end)
 
 	run_and_refresh(function()
-		return select(1, git.restore(files))
+		return git.restore(files)
 	end, string.format("Restored %d file(s)", #files))
 end
 
@@ -660,7 +669,7 @@ local function unstage_file()
 		return
 	end
 	choose_files("Unstage file", nil, function(item)
-		return select(1, git.unstage(item))
+		return git.unstage(item)
 	end, function(selection)
 		return string.format("Unstaged %d file(s)", #selection)
 	end)
@@ -685,7 +694,7 @@ local function unstage_all_files()
 	end
 
 	run_and_refresh(function()
-		return select(1, git.unstage({ "." }))
+		return git.unstage({ "." })
 	end, "Unstaged all files (git restore --staged .)")
 end
 
@@ -699,7 +708,7 @@ local function commit_changes()
 			return
 		end
 		run_and_refresh(function()
-			return select(1, git.commit(msg))
+			return git.commit(msg)
 		end, "Commit created")
 	end)
 end
@@ -746,7 +755,7 @@ local function execute_cleanup(target, message)
 	local ok, output, outcome = git.cleanup_target(target, message)
 	if ok then
 		notify(target.operation .. " completed. " .. (target.rewrite and "Publish with gPF using the pre-cleanup reviewed lease." or "Publish with ordinary push (P)."))
-	else
+	elseif helpers.is_unreported(outcome) then
 		local recovery = outcome and outcome.state.operation
 		notify(table.concat(output or {}, "\n") .. (recovery and "\nResolve conflicts with X, then recover with gx. The reviewed publication lease is retained." or "\nInspect repository state and retry cleanup."), vim.log.levels.WARN)
 	end
@@ -822,7 +831,7 @@ end
 local function push_to_target(target, callback)
 	git.push_target_async(target, function(ok, output, result)
 		if ok then notify("Pushed to " .. target_label(target))
-		elseif not (result and result.status == "rejected") then notify(table.concat(output, "\n"), vim.log.levels.WARN) end
+		elseif helpers.is_unreported(result) then notify(table.concat(output, "\n"), vim.log.levels.WARN) end
 		M.refresh()
 		if callback then callback(ok, target) end
 	end)
@@ -838,9 +847,9 @@ local function push_with_review(opts)
 					if not target then done(false, { err }); return end
 					if not git.validate_state(expected) then done(false, { "Repository changed during push inspection; retry." }, "rejected"); return end
 					if not review_push_target(target) then done(false, { "Push cancelled" }, "cancelled"); return end
-					git.push_target_async(target, function(ok, output)
+					git.push_target_async(target, function(ok, output, result)
 						if ok then notify("Pushed to " .. target_label(target)) end
-						done(ok, output)
+						done(ok, output, result.status)
 					end)
 				end)
 				if not continued then done(false, { tostring(continuation_error) }) end
@@ -855,8 +864,9 @@ local function stage_all_and_commit()
 	end
 
 	-- First, stage all files
-	local stage_ok = select(1, git.stage({ "." }))
-	if not stage_ok then
+	local staged, stage_output, stage_result = git.stage({ "." })
+	if not staged then
+		report_failure(stage_output, stage_result)
 		return
 	end
 	notify("Staged all changes (git add .)")
@@ -868,14 +878,9 @@ local function stage_all_and_commit()
 			return
 		end
 
-		-- Commit the changes
-		local commit_ok = select(1, git.commit(msg))
-		if not commit_ok then
-			M.refresh()
-			return
-		end
-		notify("Commit created")
-		M.refresh()
+		run_and_refresh(function()
+			return git.commit(msg)
+		end, "Commit created")
 	end)
 end
 
@@ -885,8 +890,9 @@ local function stage_all_and_commit_and_pull()
 	end
 
 	-- First, stage all files
-	local stage_ok = select(1, git.stage({ "." }))
-	if not stage_ok then
+	local staged, stage_output, stage_result = git.stage({ "." })
+	if not staged then
+		report_failure(stage_output, stage_result)
 		return
 	end
 	notify("Staged all changes (git add .)")
@@ -909,7 +915,7 @@ local function stage_all_and_commit_and_pull()
 				local selected = false
 				choose_push_target({}, function(push_target)
 					selected = true
-					git.push_target_async(push_target, done)
+					git.push_target_async(push_target, function(ok, output, result) done(ok, output, result.status) end)
 				end)
 				if not selected then done(false, { "Publication stopped after commit and pull; inspect targets and retry" }, "cancelled") end
 			end, cb)
@@ -919,7 +925,7 @@ end
 
 local function git_init()
 	run_and_refresh(function()
-		return select(1, git.init())
+		return git.init()
 	end, "Initialized empty git repository")
 end
 
@@ -968,13 +974,14 @@ local function git_push_rewrite()
 		return
 	end
 	target.confirmed = true
-	git.push_rewrite_target_async(target, function(ok, output)
-		local message = table.concat(output, "\n")
+	git.push_rewrite_target_async(target, function(ok, output, result)
 		if ok then
 			notify("Rewrote " .. target_label(target))
-		elseif message:find("(stale info)", 1, true) then
-			notify(message .. "\nRewrite rejected; the remote kept its history. Fetch and review again.", vim.log.levels.WARN)
-		else
+		elseif helpers.is_unreported(result) then
+			local message = table.concat(output, "\n")
+			if message:find("(stale info)", 1, true) then
+				message = message .. "\nRewrite rejected; the remote kept its history. Fetch and review again."
+			end
 			notify(message, vim.log.levels.WARN)
 		end
 		M.refresh()
@@ -1117,9 +1124,9 @@ local function check_conflicts()
 	local branch = git.current_branch() or config.branch_fallback
 	notify("Checking for conflicts...", vim.log.levels.INFO)
 
-	local ok, result = git.check_conflicts(config.remote, branch)
+	local ok, result, outcome = git.check_conflicts(config.remote, branch)
 	if not ok then
-		notify(table.concat(result, "\n"), vim.log.levels.ERROR)
+		report_failure(result, outcome)
 		return
 	end
 
@@ -1181,7 +1188,7 @@ local function switch_new_branch()
 			return
 		end
 		run_and_refresh(function()
-			return select(1, git.switch_create(name))
+			return git.switch_create(name)
 		end, string.format("Created and switched to %s", name))
 	end)
 end
@@ -1193,7 +1200,7 @@ local function switch_to_branch(branch)
 	end
 
 	run_and_refresh(function()
-		return select(1, git.switch(branch))
+		return git.switch(branch)
 	end, string.format("Switched to %s", branch))
 end
 
@@ -1234,7 +1241,7 @@ local function switch_remote_branch()
 		end
 
 		run_and_refresh(function()
-			return select(1, git.fetch_and_switch_remote(choice))
+			return git.fetch_and_switch_remote(choice)
 		end, string.format("Fetched and switched to %s", choice))
 	end)
 end
@@ -1254,7 +1261,7 @@ local function remote_add()
 			url = vim.trim(url)
 			name = vim.trim(name)
 			run_and_refresh(function()
-				return select(1, git.remote_add(name, url))
+				return git.remote_add(name, url)
 			end, string.format("Added remote %s", name))
 		else
 			notify("No remote added")
@@ -1283,7 +1290,7 @@ local function remote_set_url()
 			url = vim.trim(url)
 			name = vim.trim(name)
 			run_and_refresh(function()
-				return select(1, git.remote_set_url(name, url))
+				return git.remote_set_url(name, url)
 			end, string.format("Remote URL updated: %s", name))
 		else
 			notify("Remote url did not update!!!")
@@ -1321,7 +1328,7 @@ local function merge_branch()
 			return
 		end
 		run_and_refresh(function()
-			return select(1, git.merge(choice))
+			return git.merge(choice)
 		end, string.format("Merged branch %s", choice))
 	end)
 end
@@ -1400,7 +1407,9 @@ local function merge_workflow()
 				table.insert(lines, "Feature publication: after completing integration, switch to " .. choice .. " and use gPF with the pre-cleanup reviewed lease.")
 			else table.insert(lines, "Publication remains manual; after completing integration, use P on the branch to publish.") end
 			local warned = progress.warnings and #progress.warnings > 0
-			notify(table.concat(lines, "\n"), (ok and not warned) and vim.log.levels.INFO or vim.log.levels.WARN)
+			if ok or helpers.is_unreported(result) then
+				notify(table.concat(lines, "\n"), (ok and not warned) and vim.log.levels.INFO or vim.log.levels.WARN)
+			end
 			M.refresh()
 		end)
 	end)
@@ -1463,7 +1472,7 @@ local function show_keymap_popup()
 end
 
 local function delete_selected_branches(selection, format_branch, delete_one)
-	local ok, output = git.mutate("delete_branches", function()
+	local ok, output, result = git.mutate("delete_branches", function()
 		local all_ok, lines = true, {}
 		for _, branch in ipairs(selection) do
 			local deleted, diagnostics = delete_one(branch)
@@ -1475,7 +1484,9 @@ local function delete_selected_branches(selection, format_branch, delete_one)
 		end
 		return all_ok, lines
 	end, { target = { branches = selection } })
-	notify(table.concat(output or {}, "\n"), ok and vim.log.levels.INFO or vim.log.levels.WARN)
+	if ok or helpers.is_unreported(result) then
+		notify(table.concat(output or {}, "\n"), ok and vim.log.levels.INFO or vim.log.levels.WARN)
+	end
 	M.refresh()
 end
 
@@ -1543,7 +1554,7 @@ local function rename_branch()
 			end
 
 			run_and_refresh(function()
-				return select(1, git.rename_branch(choice, name))
+				return git.rename_branch(choice, name)
 			end, string.format("Renamed branch %s to %s", choice, name))
 		end)
 	end)
@@ -1643,11 +1654,11 @@ local function return_from_temporary_checkout()
 	end
 
 	run_and_refresh(function()
-		local ok = select(1, git.checkout(return_ref))
+		local ok, output, result = git.checkout(return_ref)
 		if ok then
 			state.temp_checkout.return_ref = nil
 		end
-		return ok
+		return ok, output, result
 	end, string.format("Returned to %s", return_ref))
 end
 
@@ -1669,11 +1680,11 @@ local function toggle_stage_current()
 
 	if has_staged_change(item.staged) then
 		run_and_refresh(function()
-			return select(1, git.unstage({ item.file }))
+			return git.unstage({ item.file })
 		end, string.format("Unstaged %s", item.file))
 	else
 		run_and_refresh(function()
-			return select(1, git.stage({ item.file }))
+			return git.stage({ item.file })
 		end, string.format("Staged %s", item.file))
 	end
 end
@@ -1697,7 +1708,7 @@ local function stash_push()
 			return
 		end
 		run_and_refresh(function()
-			return select(1, git.stash_push(msg))
+			return git.stash_push(msg)
 		end, "Changes stashed")
 	end)
 end
@@ -1715,7 +1726,7 @@ local function stash_pop()
 
 	if #stashes == 1 then
 		run_and_refresh(function()
-			return select(1, git.stash_pop(0))
+			return git.stash_pop(0)
 		end, "Stash popped")
 		return
 	end
@@ -1732,7 +1743,7 @@ local function stash_pop()
 			end
 		end
 		run_and_refresh(function()
-			return select(1, git.stash_pop(idx))
+			return git.stash_pop(idx)
 		end, "Stash popped")
 	end)
 end
@@ -1767,7 +1778,7 @@ local function stash_drop()
 		end
 
 		run_and_refresh(function()
-			return select(1, git.stash_drop(idx))
+			return git.stash_drop(idx)
 		end, "Stash dropped")
 	end)
 end

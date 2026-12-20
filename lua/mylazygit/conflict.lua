@@ -348,11 +348,13 @@ end
 
 local function continue_operation(operation, expected, on_success, on_failure)
   git.recover(operation, "continue", function(ok, output, result)
-    if result.workflow then
-      vim.notify(table.concat(helpers.recovery_lines(output, result), "\n"), ok and vim.log.levels.INFO or vim.log.levels.WARN)
+    local lines = result.workflow and helpers.recovery_lines(output, result) or output
+    if ok then
+      if result.workflow then vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO) end
+      on_success()
+    elseif helpers.is_unreported(result) then
+      on_failure(lines)
     end
-    if ok then if on_success then on_success() end
-    elseif on_failure then on_failure(output) end
   end, { expected = expected })
 end
 
@@ -471,7 +473,7 @@ local function save_and_close()
   local stage_ok, output, result = git.resolve_conflict(state.file_path, content, { contents = state.original_contents, expected = state.expected })
   if not stage_ok then
     if result.saved then state.original_contents, state.expected = content, result.state end
-    vim.notify(table.concat(output, "\n"), vim.log.levels.WARN)
+    if helpers.is_unreported(result) then vim.notify(table.concat(output, "\n"), vim.log.levels.WARN) end
     return
   end
   vim.notify(string.format("Saved and staged %s", state.file_path), vim.log.levels.INFO)

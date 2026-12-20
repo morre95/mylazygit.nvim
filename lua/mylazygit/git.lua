@@ -38,6 +38,8 @@ local function normalize_external(args)
 	return cleaned
 end
 
+-- Commands return their failure and never announce it: whoever runs an operation reports
+-- its outcome once, with the context only the caller has.
 local function system(args, opts)
 	opts = opts or {}
 	local cmd = { "git", "-C", cwd }
@@ -53,15 +55,11 @@ local function system(args, opts)
 	local ok = code == 0
 	for name, value in pairs(saved) do vim.env[name] = value or nil end
 	if not launched then output = { tostring(output) } end
-	if not ok and not opts.silent then
-		vim.notify(table.concat(output, "\n"), vim.log.levels.ERROR, { title = "MyLazyGit" })
-	end
 
 	return ok, output, code
 end
 
-local function system_external(bin, args, opts)
-	opts = opts or {}
+local function system_external(bin, args)
 	local cmd = { bin }
 	vim.list_extend(cmd, normalize_external(args or {}))
 
@@ -88,9 +86,6 @@ local function system_external(bin, args, opts)
 	if not launched then output = { tostring(job) } end
 	if launched and not waited and code then output = { tostring(code) } end
 	while output[#output] == "" do table.remove(output) end
-	if not ok and not opts.silent then
-		vim.notify(table.concat(output, "\n"), vim.log.levels.ERROR, { title = "MyLazyGit" })
-	end
 
 	return ok, output
 end
@@ -98,7 +93,7 @@ end
 --- Async git command using vim.system (Neovim 0.10+).
 --- Falls back to synchronous `system()` on older versions.
 --- @param args string[] git subcommand + arguments
---- @param opts? {silent?: boolean, loading_msg?: string, exit_code?: boolean}
+--- @param opts? {loading_msg?: string, exit_code?: boolean, env?: table}
 --- @param callback fun(ok: boolean, output: string[], code?: integer)
 local function system_async(args, opts, callback)
 	opts = opts or {}
@@ -122,9 +117,6 @@ local function system_async(args, opts, callback)
 			local ok = result.code == 0
 			local raw = ok and (result.stdout or "") or (result.stderr or result.stdout or "")
 			local output = vim.split(raw, "\n", { plain = true, trimempty = true })
-			if not ok and not opts.silent then
-				vim.notify(table.concat(output, "\n"), vim.log.levels.ERROR, { title = "MyLazyGit" })
-			end
 			callback(ok, output, opts.exit_code and result.code or nil)
 		end)
 	end)
@@ -137,12 +129,12 @@ local function inspect_async(fn, callback, replies)
 	local owner = token
 	local inspections, pending, probed = replies or {}, nil, false
 	local thread = coroutine.create(function()
-		return fn(function(args, opts)
+		return fn(function(args)
 			local command = table.concat(args, "\0")
 			local known = inspections[command]
 			if known then return unpack(known, 1, known.n) end
 			pending, probed = command, true
-			return coroutine.yield(args, opts)
+			return coroutine.yield(args)
 		end)
 	end)
 	local finished = false
@@ -171,8 +163,7 @@ local function inspect_async(fn, callback, replies)
 				else callback(unpack(result, 2, result.n)) end
 				return
 			end
-			local opts = vim.tbl_extend("force", result[3] or {}, { exit_code = true })
-			local ok, err = pcall(system_async, result[2], opts, resume)
+			local ok, err = pcall(system_async, result[2], { exit_code = true }, resume)
 			if not ok then finished = true; callback(nil, tostring(err)) end
 		end, ...)
 	end
@@ -182,13 +173,13 @@ end
 --- Async external command using vim.system.
 --- @param bin string
 --- @param args string[]
---- @param opts? {silent?: boolean, loading_msg?: string}
+--- @param opts? {loading_msg?: string, env?: table}
 --- @param callback fun(ok: boolean, output: string[])
 local function system_external_async(bin, args, opts, callback)
 	opts = opts or {}
 
 	if not vim.system then
-		local ok, output = system_external(bin, args, opts)
+		local ok, output = system_external(bin, args)
 		callback(ok, output)
 		return
 	end
@@ -205,26 +196,23 @@ local function system_external_async(bin, args, opts, callback)
 			local ok = result.code == 0
 			local raw = ok and (result.stdout or "") or (result.stderr or result.stdout or "")
 			local output = vim.split(raw, "\n", { plain = true, trimempty = true })
-			if not ok and not opts.silent then
-				vim.notify(table.concat(output, "\n"), vim.log.levels.ERROR, { title = "MyLazyGit" })
-			end
 			callback(ok, output)
 		end)
 	end)
 end
 
 local function head_oid()
-	local ok, output = system({ "rev-parse", "--verify", "HEAD" }, { silent = true })
+	local ok, output = system({ "rev-parse", "--verify", "HEAD" })
 	return ok and output[1] or nil
 end
 
 function M.is_repo()
-	local ok = select(1, system({ "rev-parse", "--is-inside-work-tree" }, { silent = true }))
+	local ok = select(1, system({ "rev-parse", "--is-inside-work-tree" }))
 	return ok
 end
 
 function M.status()
-	local ok, output = system({ "status", "--short" }, { silent = true })
+	local ok, output = system({ "status", "--short" })
 	if not ok then
 		return {}
 	end
@@ -293,7 +281,7 @@ function M.stash_drop(index)
 end
 
 function M.stash_list()
-	local ok, output = system({ "stash", "list" }, { silent = true })
+	local ok, output = system({ "stash", "list" })
 	if not ok then
 		return {}
 	end
@@ -302,7 +290,7 @@ end
 
 -- Targets use remote-side full refs, independent of fetch/tracking namespaces.
 local function inspect_config(key, all)
-	local ok, values, code = system({ "config", all and "--get-all" or "--get", key }, { silent = true })
+	local ok, values, code = system({ "config", all and "--get-all" or "--get", key })
 	if ok then return values end
 	-- Exit 1 only establishes absence when Git actually ran and emitted no error.
 	if code == 1 and (#values == 0 or (#values == 1 and values[1] == "")) then return {} end
@@ -323,14 +311,14 @@ end
 
 local function push_endpoint(remote)
 	local key = "remote." .. remote .. ".mirror"
-	local bool_ok, mirror, code = system({ "config", "--bool", "--get", key }, { silent = true })
+	local bool_ok, mirror, code = system({ "config", "--bool", "--get", key })
 	if not bool_ok and (code ~= 1 or #mirror > 0) then
 		return nil, "Invalid " .. key .. "; configure a valid false boolean for ordinary push."
 	end
 	if mirror[1] == "true" then
 		return nil, "Ordinary push refuses remote mirror configuration; disable " .. key .. "."
 	end
-	local ok, urls = system({ "remote", "get-url", "--push", "--all", remote }, { silent = true })
+	local ok, urls = system({ "remote", "get-url", "--push", "--all", remote })
 	if not ok or #urls ~= 1 then return nil, "Ordinary push requires one configured push endpoint." end
 	return urls[1]
 end
@@ -396,12 +384,12 @@ local function configured_branch_destination(destination, endpoint, inspect)
 	if destination:match("^refs/heads/") then return destination end
 	if destination:match("^refs/") then return nil, "Configured push destination must identify a branch." end
 	local full = "refs/heads/" .. destination
-	if not select(1, system({ "check-ref-format", full }, { silent = true })) then
+	if not select(1, system({ "check-ref-format", full })) then
 		return nil, "Configured push destination must be a valid branch."
 	end
 	-- Git's unqualified destination can name an existing tag or be ambiguous.
 	-- Inspect its DWIM candidates before selecting a branch namespace.
-	local ok, refs = inspect({ "ls-remote", "--", endpoint }, { silent = true })
+	local ok, refs = inspect({ "ls-remote", "--", endpoint })
 	if not ok then return nil, "Cannot inspect configured push destination; verify its URL/authentication." end
 	local candidates = { [destination] = true, ["refs/" .. destination] = true,
 		["refs/tags/" .. destination] = true, [full] = true,
@@ -452,7 +440,7 @@ local function resolve_push_target(opts, inspect)
 		local source, destination = specs[1]:match("^([^:]+):([^:]+)$")
 		local source_shorthand = source or specs[1]
 		if source_shorthand == branch then
-			local exists, output, code = system({ "show-ref", "--quiet", "--verify", "--", "refs/tags/" .. branch }, { silent = true })
+			local exists, output, code = system({ "show-ref", "--quiet", "--verify", "--", "refs/tags/" .. branch })
 			if exists then return nil, "Configured push source is ambiguous; use the full refs/heads/ source." end
 			if code ~= 1 or #output > 0 then return nil, "Cannot inspect configured push source tag; use a full refs/heads/ source or retry." end
 		end
@@ -502,14 +490,14 @@ local function resolve_push_target(opts, inspect)
 		elseif policy ~= nil then return nil, "Unsupported push.default=" .. policy .. "; configure a single branch destination."
 		else ref = upstream and upstream.remote == remote and upstream.ref or ("refs/heads/" .. branch) end
 	end
-	if not ref:match("^refs/heads/.+") or not select(1, system({ "check-ref-format", ref }, { silent = true })) then
+	if not ref:match("^refs/heads/.+") or not select(1, system({ "check-ref-format", ref })) then
 		return nil, "Push destination must be a valid full refs/heads/ branch."
 	end
 	local target = { remote = remote, ref = ref, branch = ref:sub(12), local_branch = branch, head = selected_head,
 		set_upstream = not upstream, endpoint = endpoint, override = opts.remote ~= nil or opts.ref ~= nil }
 	target.requires_confirmation = target.override or not upstream
 	if opts.inspect_remote then
-		local exists, output, code = inspect({ "ls-remote", "--exit-code", "--heads", "--", target.endpoint, target.ref }, { silent = true })
+		local exists, output, code = inspect({ "ls-remote", "--exit-code", "--heads", "--", target.endpoint, target.ref })
 		if not exists and (code ~= 2 or #output > 0) then
 			return nil, "Cannot inspect push destination; verify URL/authentication: " .. table.concat(output, "\n")
 		end
@@ -576,7 +564,7 @@ local function tracking_ref(target)
 	end
 	local refs = vim.tbl_keys(matches)
 	if #refs ~= 1 or not refs[1]:match("^refs/remotes/") then return nil, "No unique remote-tracking mapping for selected target" end
-	local ok, remotes = system({ "remote" }, { silent = true })
+	local ok, remotes = system({ "remote" })
 	if not ok then return nil, "Cannot inspect tracking ref ownership" end
 	for _, remote in ipairs(remotes) do
 		local mappings; mappings, err = config_values("remote." .. remote .. ".fetch")
@@ -592,8 +580,8 @@ local function tracking_ref(target)
 end
 
 local function fetch_context(remote)
-	local ok, urls = system({ "remote", "get-url", "--all", remote }, { silent = true })
-	local common_ok, common = system({ "rev-parse", "--git-common-dir" }, { silent = true })
+	local ok, urls = system({ "remote", "get-url", "--all", remote })
+	local common_ok, common = system({ "rev-parse", "--git-common-dir" })
 	if not ok or #urls ~= 1 or not common_ok or not common[1] then return nil end
 	local specs, err = config_values("remote." .. remote .. ".fetch")
 	if err then return nil end
@@ -613,9 +601,9 @@ local function record_fetch(context, ok)
 		previous.failed_at = os.time()
 		return
 	end
-	local refs_ok, refs = system({ "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes/" }, { silent = true })
+	local refs_ok, refs = system({ "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes/" })
 	if not refs_ok then records[context.remote] = nil; return end
-	local path_ok, paths = system({ "rev-parse", "--git-path", "FETCH_HEAD" }, { silent = true })
+	local path_ok, paths = system({ "rev-parse", "--git-path", "FETCH_HEAD" })
 	local fetched = {}
 	local path = path_ok and paths[1]
 	if path then
@@ -652,7 +640,7 @@ function M.publication_snapshot(target, limit)
 	local reason
 	if not target then target, reason = M.resolve_push_target() end
 	local snapshot = { target = target, head = head_oid(), state = "unknown", reason = reason, commits = {}, freshness = { state = "unobserved" } }
-	local log_ok, lines = system({ "log", "--max-count=" .. (limit or -1), "--pretty=format:%H%x01%h%x01%s", snapshot.head or "HEAD" }, { silent = true })
+	local log_ok, lines = system({ "log", "--max-count=" .. (limit or -1), "--pretty=format:%H%x01%h%x01%s", snapshot.head or "HEAD" })
 	for _, line in ipairs(log_ok and lines or {}) do
 		local oid, hash, message = line:match("^([^\1]+)\1([^\1]+)\1(.*)$")
 		if oid then table.insert(snapshot.commits, { oid = oid, hash = hash, message = message, publication = "unknown" }) end
@@ -662,20 +650,20 @@ function M.publication_snapshot(target, limit)
 	if not target then return snapshot end
 	if target.head and target.head ~= snapshot.head then snapshot.reason = "Selected source commit changed; select the target again"; return snapshot end
 	if target.endpoint and push_endpoint(target.remote) ~= target.endpoint then snapshot.reason = "Selected push endpoint changed; select the target again"; return snapshot end
-	local url_ok, urls = system({ "remote", "get-url", "--all", target.remote }, { silent = true })
+	local url_ok, urls = system({ "remote", "get-url", "--all", target.remote })
 	if not url_ok or #urls ~= 1 or (target.endpoint and target.endpoint ~= urls[1]) then
 		snapshot.reason = "Tracking history does not identify the selected push endpoint"; return snapshot
 	end
 	local ref; ref, reason = tracking_ref(target)
 	snapshot.tracking_ref = ref
 	if not ref then snapshot.reason = reason; return snapshot end
-	local ok, output = system({ "rev-parse", "--verify", ref .. "^{commit}" }, { silent = true })
+	local ok, output = system({ "rev-parse", "--verify", ref .. "^{commit}" })
 	if not ok then snapshot.reason = "Selected remote-tracking ref is missing or unreadable"; return snapshot end
 	snapshot.tracking_oid = output[1]
 	snapshot.freshness = publication_freshness(target, ref, snapshot.tracking_oid)
-	ok, output = system({ "rev-parse", "--is-shallow-repository" }, { silent = true })
+	ok, output = system({ "rev-parse", "--is-shallow-repository" })
 	if not ok or output[1] ~= "false" then snapshot.reason = "Incomplete or unreadable ancestry; publication is unknown"; return snapshot end
-	ok, output = system({ "rev-list", snapshot.tracking_oid .. ".." .. snapshot.head }, { silent = true })
+	ok, output = system({ "rev-list", snapshot.tracking_oid .. ".." .. snapshot.head })
 	if not ok then snapshot.reason = "Cannot inspect publication history"; return snapshot end
 	local local_only = {}
 	for _, hash in ipairs(output) do local_only[hash] = true end
@@ -790,17 +778,17 @@ function M.resolve_cleanup_target(operation, opts)
 	if operation == "amend" then affected = { snapshot.head }
 	elseif operation == "squash" then
 		if type(target.count) ~= "number" or target.count < 1 or target.count % 1 ~= 0 then return nil, "Select a positive commit count for squash" end
-		local ok, output = system({ "rev-parse", "--verify", "HEAD~" .. target.count .. "^{commit}" }, { silent = true })
+		local ok, output = system({ "rev-parse", "--verify", "HEAD~" .. target.count .. "^{commit}" })
 		if not ok then return nil, "Squash needs a parent before the selected commits; the root commit cannot be included" end
 		target.base = output[1]
-		ok, affected = system({ "rev-list", target.base .. "..HEAD" }, { silent = true })
+		ok, affected = system({ "rev-list", target.base .. "..HEAD" })
 		if not ok then return nil, "Cannot inspect squash history" end
 	else
 		if not target.onto or not M.has_local_branch(target.onto) then return nil, "Choose a local branch to rebase onto" end
-		local ok, output = system({ "rev-parse", "--verify", "refs/heads/" .. target.onto .. "^{commit}" }, { silent = true })
+		local ok, output = system({ "rev-parse", "--verify", "refs/heads/" .. target.onto .. "^{commit}" })
 		if not ok then return nil, "Cannot inspect rebase target" end
 		target.base = output[1]
-		ok, affected = system({ "rev-list", target.base .. "..HEAD" }, { silent = true })
+		ok, affected = system({ "rev-list", target.base .. "..HEAD" })
 		if not ok then return nil, "Cannot inspect rebase history" end
 	end
 	local classifications = {}
@@ -843,7 +831,7 @@ function M.cleanup_target(target, message)
 			ok, output = system(message and vim.trim(message) ~= "" and { "commit", "--amend", "-m", message } or { "commit", "--amend", "--no-edit" })
 		elseif target.operation == "squash" then
 			local uv = vim.uv or vim.loop
-			local path_ok, paths = system({ "rev-parse", "--git-path", "index" }, { silent = true })
+			local path_ok, paths = system({ "rev-parse", "--git-path", "index" })
 			if not path_ok or not paths[1] then return false, { "Cannot locate index for squash recovery" } end
 			local index = paths[1]:sub(1, 1) == "/" and paths[1] or cwd .. "/" .. paths[1]
 			local backup = index .. ".mylazygit-cleanup-" .. vim.fn.tempname():gsub("[^%w]", "_")
@@ -1071,7 +1059,7 @@ function M.has_local_branch(branch)
 	if not ref then
 		return false
 	end
-	return select(1, system({ "show-ref", "--verify", ref }, { silent = true }))
+	return select(1, system({ "show-ref", "--verify", ref }))
 end
 
 function M.branch_upstream(branch)
@@ -1095,7 +1083,7 @@ end
 -- repository identities when deriving the head of an already resolved push.
 function M.resolve_pr_target(target, base_remote)
 	if M.current_branch() ~= target.local_branch then return nil, "Branch changed since PR target selection; retry." end
-	local ok, urls = system({ "remote", "get-url", "--all", base_remote }, { silent = true })
+	local ok, urls = system({ "remote", "get-url", "--all", base_remote })
 	if not ok or #urls ~= 1 then return nil, "PR base remote requires one unambiguous repository URL." end
 	local base, head = github_repository(urls[1]), github_repository(target.endpoint)
 	if base and head then
@@ -1152,7 +1140,7 @@ function M.merge_workflow(opts)
 		if not target then return false, { err } end
 		local fetched, diagnostics = system({ "fetch", "--no-tags", "--", target.remote, target.ref })
 		if not fetched then return false, diagnostics end
-		local inspected, refs = system({ "rev-parse", "--verify", "FETCH_HEAD^{commit}" }, { silent = true })
+		local inspected, refs = system({ "rev-parse", "--verify", "FETCH_HEAD^{commit}" })
 		if not inspected or not refs[1] then return false, { "Cannot inspect fetched synchronization target for " .. branch } end
 		return merge(refs[1], ff)
 	end
@@ -1219,7 +1207,7 @@ function M.merge_workflow(opts)
 			elseif not target then
 				return nil
 			else
-				local ok, urls = system({ "remote", "get-url", "--all", target.remote }, { silent = true })
+				local ok, urls = system({ "remote", "get-url", "--all", target.remote })
 				mappings[branch] = { remote = target.remote, ref = target.ref, urls = target.remote == "." and {} or (ok and urls or false) }
 			end
 		end
@@ -1245,7 +1233,7 @@ function M.merge_workflow(opts)
 		for _, branch in ipairs(feature_unpublished and { main } or { main, feature }) do
 			local target, err = upstream_target(branch)
 			if not target then progress.failed = "validate synchronization targets"; return false, { err } end
-			if not select(1, system({ "check-ref-format", target.ref }, { silent = true }))
+			if not select(1, system({ "check-ref-format", target.ref }))
 				or (target.remote ~= "." and not M.remote_get_url(target.remote)) then
 				progress.failed = "validate synchronization targets"
 				return false, { "Invalid upstream for " .. branch .. "; configure a valid remote and full branch ref" }
@@ -1323,7 +1311,7 @@ function M.fetch_and_switch_remote(remote_branch)
 end
 
 function M.branches()
-	local ok, output = system({ "branch", "--format", "%(refname)" }, { silent = true })
+	local ok, output = system({ "branch", "--format", "%(refname)" })
 	if not ok then
 		return {}
 	end
@@ -1341,7 +1329,7 @@ function M.branches()
 end
 
 function M.remote_branches()
-	local ok, output = system({ "branch", "-r", "--format", "%(refname:short)" }, { silent = true })
+	local ok, output = system({ "branch", "-r", "--format", "%(refname:short)" })
 	if not ok then
 		return {}
 	end
@@ -1361,20 +1349,20 @@ end
 -- A tracking ref is selectable only when one configured remote owns its prefix.
 -- Overlapping remote names (team and team/upstream) must not imply a destination.
 function M.remote_branch_destinations()
-	local remotes_ok, remotes = system({ "remote" }, { silent = true })
+	local remotes_ok, remotes = system({ "remote" })
 	if not remotes_ok then
 		return {}
 	end
 	-- A custom mapping can populate any remote's namespace. Fail closed unless
 	-- every configured remote has exactly the standard branch-to-tracking map.
 	for _, remote in ipairs(remotes) do
-		local ok, specs = system({ "config", "--get-all", "remote." .. remote .. ".fetch" }, { silent = true })
+		local ok, specs = system({ "config", "--get-all", "remote." .. remote .. ".fetch" })
 		local canonical = "refs/heads/*:refs/remotes/" .. remote .. "/*"
 		if not ok or #specs ~= 1 or (specs[1] ~= canonical and specs[1] ~= "+" .. canonical) then
 			return {}
 		end
 	end
-	local refs_ok, refs = system({ "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/" }, { silent = true })
+	local refs_ok, refs = system({ "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/" })
 	if not refs_ok then
 		return {}
 	end
@@ -1406,7 +1394,7 @@ function M.has_remote_branch(remote, branch)
 		return false
 	end
 	local ref = string.format("refs/remotes/%s/%s", remote, branch)
-	return select(1, system({ "show-ref", "--verify", ref }, { silent = true }))
+	return select(1, system({ "show-ref", "--verify", ref }))
 end
 
 function M.remote_branch_exists(remote, branch)
@@ -1422,13 +1410,13 @@ function M.remote_branch_exists(remote, branch)
 		"--heads",
 		remote,
 		string.format("refs/heads/%s", branch),
-	}, { silent = true }))
+	}))
 
 	return ok
 end
 
 function M.remotes()
-	local ok, remotes = system({ "remote" }, { silent = true })
+	local ok, remotes = system({ "remote" })
 	if not ok then return {}, "Cannot inspect configured remotes: " .. table.concat(remotes, "\n") end
 	return remotes
 end
@@ -1447,7 +1435,7 @@ function M.remote_get_url(name)
 		"config",
 		"--get",
 		string.format("remote.%s.url", remote),
-	}, { silent = true })
+	})
 	if ok and output[1] and output[1] ~= "" then
 		return trim(output[1])
 	end
@@ -1497,7 +1485,7 @@ end
 local function upstream_ref(remote, branch)
 	if branch and branch ~= "" then
 		local spec = string.format("%s@{upstream}", branch)
-		local ok, output = system({ "rev-parse", "--abbrev-ref", spec }, { silent = true })
+		local ok, output = system({ "rev-parse", "--abbrev-ref", spec })
 		if ok and output[1] and trim(output[1]) ~= "" then
 			return trim(output[1])
 		end
@@ -1505,7 +1493,7 @@ local function upstream_ref(remote, branch)
 	if remote and branch then
 		-- Fallback: check if remote/branch ref exists
 		local ref = string.format("refs/remotes/%s/%s", remote, branch)
-		local ok = select(1, system({ "show-ref", "--verify", ref }, { silent = true }))
+		local ok = select(1, system({ "show-ref", "--verify", ref }))
 		if ok then
 			return string.format("%s/%s", remote, branch)
 		end
@@ -1528,7 +1516,7 @@ function M.log(limit)
 		-- string.format("-n%d", limit),
 		string.format("--max-count=%d", limit),
 		"--pretty=format:%h%x01%s",
-	}, { silent = true })
+	})
 	if not ok then
 		return {}
 	end
@@ -1563,7 +1551,7 @@ function M.branch_log(branch, limit)
 		"--oneline",
 		"--color=never",
 		branch,
-	}, { silent = true })
+	})
 
 	if not ok then
 		return {}
@@ -1588,7 +1576,7 @@ function M.unpushed(remote, branch)
 		"log",
 		"--pretty=format:%h",
 		string.format("%s..HEAD", upstream),
-	}, { silent = true })
+	})
 
 	if not ok then
 		return {}
@@ -1602,7 +1590,7 @@ function M.diff(args)
 	if args then
 		vim.list_extend(cmd, args)
 	end
-	local ok, output = system(cmd, { silent = true })
+	local ok, output = system(cmd)
 	if not ok then
 		return {}
 	end
@@ -1613,7 +1601,7 @@ function M.log_patch(hash)
 	if not hash or hash == "" then
 		return {}
 	end
-	local ok, output = system({ "log", "-p", "-1", hash }, { silent = true })
+	local ok, output = system({ "log", "-p", "-1", hash })
 	if not ok then
 		return {}
 	end
@@ -1621,7 +1609,7 @@ function M.log_patch(hash)
 end
 
 function M.current_branch()
-	local ok, output = system({ "symbolic-ref", "--quiet", "HEAD" }, { silent = true })
+	local ok, output = system({ "symbolic-ref", "--quiet", "HEAD" })
 	if not ok or #output == 0 then
 		return nil
 	end
@@ -1629,7 +1617,7 @@ function M.current_branch()
 end
 
 function M.current_head_short()
-	local ok, output = system({ "rev-parse", "--short", "HEAD" }, { silent = true })
+	local ok, output = system({ "rev-parse", "--short", "HEAD" })
 	if not ok or not output[1] then
 		return nil
 	end
@@ -1681,7 +1669,7 @@ function M.check_conflicts(remote, branch)
 		"--no-messages",
 		"HEAD",
 		remote_ref,
-	}, { silent = true })
+	})
 
 	if ok then
 		-- Exit code 0 means no conflicts
@@ -1706,7 +1694,7 @@ function M.check_conflicts(remote, branch)
 
 	-- Fallback: legacy 3-arg merge-tree for older Git versions
 	local base_ok, base_output =
-		system({ "merge-base", "HEAD", remote_ref }, { silent = true })
+		system({ "merge-base", "HEAD", remote_ref })
 	if not base_ok or not base_output[1] then
 		return false, { "Could not determine merge base" }
 	end
@@ -1717,7 +1705,7 @@ function M.check_conflicts(remote, branch)
 		merge_base,
 		"HEAD",
 		remote_ref,
-	}, { silent = true })
+	})
 
 	local has_conflicts = false
 	for _, line in ipairs(legacy_output) do
@@ -1858,18 +1846,18 @@ local function operation_identity(path)
 end
 
 function M.repository_state()
-	local head_ok, head = system({ "rev-parse", "--verify", "HEAD" }, { silent = true })
-	local branch_ok, branch = system({ "symbolic-ref", "--quiet", "HEAD" }, { silent = true })
-	local _, index = system({ "diff", "--cached", "--binary" }, { silent = true })
-	local _, unstaged = system({ "diff", "--binary" }, { silent = true })
-	local _, status = system({ "status", "--porcelain" }, { silent = true })
-	local _, refs = system({ "for-each-ref", "--format=%(refname) %(objectname)", "refs" }, { silent = true })
-	local conflicts_ok, conflicts = system({ "diff", "--name-only", "--diff-filter=U" }, { silent = true })
+	local head_ok, head = system({ "rev-parse", "--verify", "HEAD" })
+	local branch_ok, branch = system({ "symbolic-ref", "--quiet", "HEAD" })
+	local _, index = system({ "diff", "--cached", "--binary" })
+	local _, unstaged = system({ "diff", "--binary" })
+	local _, status = system({ "status", "--porcelain" })
+	local _, refs = system({ "for-each-ref", "--format=%(refname) %(objectname)", "refs" })
+	local conflicts_ok, conflicts = system({ "diff", "--name-only", "--diff-filter=U" })
 	local operation, operation_id
 	local markers = { { "rebase-merge", "rebase" }, { "rebase-apply", "rebase" }, { "MERGE_HEAD", "merge" }, { "CHERRY_PICK_HEAD", "cherry-pick" }, { "REVERT_HEAD", "revert" }, { "sequencer", "sequencer" } }
 	local lookup = { "rev-parse" }
 	for _, entry in ipairs(markers) do vim.list_extend(lookup, { "--git-path", entry[1] }) end
-	local paths_ok, paths = system(lookup, { silent = true })
+	local paths_ok, paths = system(lookup)
 	for index, entry in ipairs(markers) do
 		local path = paths_ok and paths[index]
 		if path and path:sub(1, 1) ~= "/" then path = cwd .. "/" .. path end
@@ -1982,14 +1970,14 @@ end
 
 -- Inspect resolver metadata in the captured worktree; never change the index.
 function M.conflict_file_info(file)
-	local index_ok, entries = system({ "--literal-pathspecs", "ls-files", "--unmerged", "--", file }, { silent = true })
+	local index_ok, entries = system({ "--literal-pathspecs", "ls-files", "--unmerged", "--", file })
 	if not index_ok then return nil, "Could not inspect unmerged index; file remains unresolved" end
 	local stages = {}
 	for _, entry in ipairs(entries) do
 		local stage = entry:match("^%d+ %x+ (%d)\t")
 		if stage then stages[tonumber(stage)] = true end
 	end
-	local ok, attributes = system({ "--literal-pathspecs", "check-attr", "conflict-marker-size", "binary", "diff", "merge", "--", file }, { silent = true })
+	local ok, attributes = system({ "--literal-pathspecs", "check-attr", "conflict-marker-size", "binary", "diff", "merge", "--", file })
 	if not ok then return nil, "Could not inspect conflict attributes; file remains unresolved" end
 	local values = {}
 	for _, attribute in ipairs(attributes) do
