@@ -2311,12 +2311,27 @@ end)
 test('conflict resolver keeps marker-like lines outside the conflict as ordinary content', function()
   local alice = resolver_conflict('merge', 'merge')
   local resolver = require('mylazygit.conflict')
-  local above, below = { 'Title', '=====', '>>> print(1)', '<<< here', '|||' }, { '==========', '>>>>>>>>>> quoted' }
+  local above, below = { 'Title', '=====', '>>> print(1)', '<<< here', '|||', 'Summary', '=======' }, { '==========', '>>>>>>>>>> quoted', '=======' }
   local function around(middle) return vim.list_extend(vim.list_extend(vim.deepcopy(above), middle), below) end
   vim.fn.writefile(around(vim.fn.readfile(a .. '/file.txt')), a .. '/file.txt')
   resolver.open('file.txt', alice); action('l')
   save_resolver_and_stop()
   equal(vim.split(command(a, { 'show', ':file.txt' }), '\n'), around({ 'main side' }), 'Lines around the conflict are staged unchanged')
+  equal(alice.repository_state().conflicts, {}, 'File is resolved')
+  resolver.close()
+end)
+test('conflict resolver keeps marker-like lines inside a conflict as content of their side', function()
+  local ours = { 'Usage', '=====', '>>> main()', '<<< here', '==========', '== equal', 'main side' }
+  local theirs = { 'Usage', '=====', '>>> topic()', '>>>>>>>>> quoted', 'topic side' }
+  local alice = resolver_conflict('diff3', 'merge', { ours = ours, theirs = theirs })
+  local resolver = require('mylazygit.conflict')
+  equal(vim.fn.readfile(a .. '/file.txt')[1]:sub(1, 8), '<<<<<<< ', 'Every line of both sides lies inside the conflict')
+  resolver.open('file.txt', alice); action('l')
+  equal(vim.api.nvim_buf_get_lines(0, 0, #ours, false), ours, 'Our side is offered whole')
+  action('h')
+  equal(vim.api.nvim_buf_get_lines(0, 0, #theirs, false), theirs, 'Their side is offered whole')
+  save_resolver_and_stop()
+  equal(vim.split(command(a, { 'show', ':file.txt' }), '\n'), theirs, 'Chosen side is staged with its marker-like lines')
   equal(alice.repository_state().conflicts, {}, 'File is resolved')
   resolver.close()
 end)
@@ -2343,7 +2358,7 @@ test('conflict resolver rejects malformed nested duplicate and mismatched marker
     { '<<<<<<< HEAD', 'main side', '||||||| base', 'initial', '||||||| duplicate', 'initial', '=======', 'topic side', '>>>>>>> topic' },
     { '<<<<<<< HEAD', 'main side', '========', 'topic side', '>>>>>>> topic' },
     { '<<<<<<< HEAD', 'main side', '>>>>>>> topic' },
-    { '=======', unpack(original) },
+    { '>>>>>>> topic', unpack(original) },
   }
   for _, contents in ipairs(damaged) do
     vim.fn.writefile(contents, a .. '/file.txt')

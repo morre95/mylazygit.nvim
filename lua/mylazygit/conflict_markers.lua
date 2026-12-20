@@ -8,16 +8,23 @@ function M.parse(content, marker_size)
   local lines = vim.split(content, "\n", { plain = true })
   lines[1] = lines[1]:gsub("^\239\187\191", "")
   local conflicts, chunks = {}, {}
-  local current, section, marker_width
+  local current, section
+  -- Git writes every marker at exactly the configured width, so a line that merely resembles
+  -- one is content: a heading underlined with "=====", a ">>> " prompt, a "<<" operator.
   local function marker(line)
     local text = line:gsub("\r$", "")
     local kind = text:sub(1, 1)
     if kind ~= "<" and kind ~= "|" and kind ~= "=" and kind ~= ">" then return end
     local run, label = text:match("^(" .. kind .. "+)(.*)$")
-    -- Shortened marker runs must not become selectable side content. Preserve
-    -- ordinary one/two-character source operators when markers are wider.
-    local minimum = math.min(3, math.max(1, marker_size - 1))
-    if not run or #run < minimum then return end
+    if #run ~= marker_size then
+      -- The exception is "|" inside a conflict: read as content, a damaged ancestor marker
+      -- would pass the base text off as part of our side. One or two characters remain
+      -- ordinary operators while markers are wider.
+      if not current or kind ~= "|" or #run < math.min(3, math.max(1, marker_size - 1)) then return end
+    elseif kind == "=" and not current then
+      -- Outside a conflict there is nothing to separate: this is an underline or a rule.
+      return
+    end
     return kind, #run, vim.trim(label), label == "" or label:match("^%s") ~= nil
   end
   local function malformed(i)
@@ -25,17 +32,13 @@ function M.parse(content, marker_size)
   end
   for i, line in ipairs(lines) do
     local kind, width, label, valid_label = marker(line)
-    -- Outside a conflict only a full-width run is a marker: a heading underline such as
-    -- "=====" or a prompt such as ">>> " is ordinary content.
-    if kind and not current and width ~= marker_size then kind = nil end
     if kind then
-      if not valid_label then return malformed(i) end
+      if not valid_label or width ~= marker_size then return malformed(i) end
       if not current then
-        if kind ~= "<" or width ~= marker_size then return malformed(i) end
+        if kind ~= "<" then return malformed(i) end
         current = { ours = {}, ancestor = {}, theirs = {}, raw = {}, resolved = false, ours_label = label }
-        marker_width, section = width, "ours"
+        section = "ours"
       else
-        if width ~= marker_width then return malformed(i) end
         if kind == "|" and section == "ours" then
           section = "ancestor"
           current.ancestor_label = label
