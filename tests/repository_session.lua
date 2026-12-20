@@ -704,6 +704,13 @@ local function action(lhs)
   end
   error('Missing mapping ' .. lhs)
 end
+local function reports(start, text)
+  local count = 0
+  for index = start + 1, #notifications do
+    if notifications[index]:find(text, 1, true) then count = count + 1 end
+  end
+  return count
+end
 local function ui_text()
   local lines = {}
   for _, win in ipairs(vim.api.nvim_list_wins()) do
@@ -771,6 +778,7 @@ test('Space checkout refuses to overwrite local changes and refreshes the actual
   equal(vim.fn.readfile(a .. '/file.txt'), { 'local edits' }, 'Refused checkout preserves local work')
   equal(alice.diff({ '--cached', '--name-only' }), {}, 'Branch checkout never stages local edits')
   assert(ui_text():find('Branch: main', 1, true), 'Header shows the actual branch after failure')
+  equal(reports(start, 'file.txt'), 1, 'Git checkout failure names the blocking file exactly once')
   assert(table.concat(vim.list_slice(notifications, start + 1), '\n'):find('would be overwritten', 1, true), 'Git checkout failure is reported')
   ui.close()
 end)
@@ -905,6 +913,22 @@ test('ordinary push contacts the server once before publishing', function()
   ui.close()
   equal(probes, 1, 'Publication reuses the destination check made under the same reservation')
   equal(command(remote, { 'rev-parse', 'main' }), command(a, { 'rev-parse', 'HEAD' }), 'Commit was published')
+end)
+test('UI reports a push the remote rejects exactly once', function()
+  local alice = git.session(a)
+  vim.fn.writefile({ 'publish' }, a .. '/publish.txt'); assert(alice.stage('publish.txt')); assert(alice.commit('Publish'))
+  local published = command(remote, { 'rev-parse', 'main' })
+  vim.fn.writefile({ '#!/bin/sh', 'echo "refused by test hook" >&2', 'exit 1' }, remote .. '/hooks/pre-receive')
+  vim.fn.setfperm(remote .. '/hooks/pre-receive', 'rwx------')
+  local plugin, ui = require('mylazygit'), require('mylazygit.ui')
+  vim.api.nvim_set_current_dir(a); plugin.open()
+  local start = #notifications
+  action('P')
+  assert(vim.wait(5000, function() return alice.running_mutation() == nil end), 'Rejected publication completes')
+  ui.close()
+  equal(reports(start, 'refused by test hook'), 1, 'Remote rejection is reported once')
+  equal(reports(start, 'Pushed to'), 0, 'Rejected publication never claims success')
+  equal(command(remote, { 'rev-parse', 'main' }), published, 'Rejected publication leaves the remote branch unchanged')
 end)
 test('UI reports a held publication and defers a second mutation until completion', function()
   local alice = git.session(a)
@@ -1882,6 +1906,7 @@ test('rewrite UI reports a pre-push refusal with its own reason', function()
   local count = #notifications
   action('gPF')
   assert(vim.wait(5000, function() return #notifications > count and notifications[#notifications]:find('changed since target selection', 1, true) end), 'Refusal reason shown')
+  equal(reports(count, 'changed since target selection'), 1, 'Refusal reason is announced once')
   for i = count + 1, #notifications do
     assert(not notifications[i]:find('Rewrite rejected', 1, true), 'Pre-push refusal does not claim a lease rejection')
   end
@@ -2368,6 +2393,25 @@ test('conflict resolver reads writes and stages in the captured worktree', funct
   assert(vim.wait(5000, function() return alice.log(1)[1].message:match('Merge branch') end), 'Alice merge committed')
   equal(git.session(b).log(1)[1].message, 'Initial', 'Bob unchanged by merge continuation')
   vim.ui.select = original_select
+end)
+test('conflict resolver reports a refused merge commit exactly once', function()
+  local alice = resolver_conflict('merge', 'merge')
+  vim.fn.writefile({ '#!/bin/sh', 'echo "refused by test hook" >&2', 'exit 1' }, a .. '/.git/hooks/commit-msg')
+  vim.fn.setfperm(a .. '/.git/hooks/commit-msg', 'rwx------')
+  local resolver = require('mylazygit.conflict')
+  local original_select, submit = vim.ui.select
+  vim.ui.select = function(_, _, cb) submit = cb end
+  resolver.open('file.txt', alice)
+  action('a')
+  action('s')
+  assert(vim.wait(5000, function() return submit ~= nil end), 'Merge commit prompt shown')
+  local start = #notifications
+  submit('Commit')
+  assert(vim.wait(5000, function() return reports(start, 'Merge commit failed') > 0 end), 'Refused merge commit is reported')
+  vim.ui.select = original_select
+  equal(reports(start, 'Merge commit failed'), 1, 'Failure is reported once')
+  equal(reports(start, 'refused by test hook'), 1, 'Git reason accompanies the failure exactly once')
+  equal(alice.repository_state().operation, 'merge', 'Refused merge commit leaves the merge to resolve')
 end)
 test('UI snapshots and actions stay in the original repository after repeated open', function()
   local plugin, ui = require('mylazygit'), require('mylazygit.ui')

@@ -1,4 +1,5 @@
 local git_module = require("mylazygit.git")
+local helpers = require("mylazygit.helpers")
 
 local M = {}
 
@@ -236,12 +237,12 @@ local function split_subject_body(message)
 end
 
 local function unstage_all_after_cancel(git, expected)
-	local ok = select(1, git.mutate("AI cancellation", function() return git.unstage({ "." }) end, { expected = expected }))
+	local ok, output, result = git.mutate("AI cancellation", function() return git.unstage({ "." }) end, { expected = expected })
 	if ok then
 		notify("Commit cancelled. Staged changes were unstaged.", vim.log.levels.INFO)
 		emit_change("unstage", git)
-	else
-		notify("Commit cancelled, but failed to unstage staged changes.", vim.log.levels.WARN)
+	elseif helpers.is_unreported(result) then
+		notify("Commit cancelled, but failed to unstage staged changes:\n" .. table.concat(output, "\n"), vim.log.levels.WARN)
 	end
 end
 
@@ -277,9 +278,11 @@ function M.generate_commit_message(session)
 					return
 				end
 
-				local ok = select(1, git.stage({ "." }))
+				local ok, output, result = git.stage({ "." })
 				if not ok then
-					notify("Failed to stage changes", vim.log.levels.ERROR)
+					if helpers.is_unreported(result) then
+						notify("Failed to stage changes:\n" .. table.concat(output, "\n"), vim.log.levels.ERROR)
+					end
 					return
 				end
 
@@ -335,11 +338,14 @@ function M.generate_commit_message(session)
 			final_message = string.format("%s\n\n%s", final_subject, body)
 		end
 
-		local ok = select(1, git.mutate("AI commit", function() return git.commit(final_message) end, { expected = expected }))
+		local ok, output, result = git.mutate("AI commit", function() return git.commit(final_message) end, { expected = expected })
 		if ok then
 			notify("Commit created with AI generated message")
 			emit_change("commit", git)
 		else
+			if helpers.is_unreported(result) then
+				notify("Commit failed:\n" .. table.concat(output, "\n"), vim.log.levels.ERROR)
+			end
 			emit_change("failed", git)
 		end
 	end)
