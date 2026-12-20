@@ -2295,6 +2295,18 @@ test('conflict resolver lists and resolves an unmerged file whose name Git quote
   equal(alice.repository_state().conflicts, {}, 'File is resolved')
   resolver.close()
 end)
+test('conflict resolver keeps marker-like lines outside the conflict as ordinary content', function()
+  local alice = resolver_conflict('merge', 'merge')
+  local resolver = require('mylazygit.conflict')
+  local above, below = { 'Title', '=====', '>>> print(1)', '<<< here', '|||' }, { '==========', '>>>>>>>>>> quoted' }
+  local function around(middle) return vim.list_extend(vim.list_extend(vim.deepcopy(above), middle), below) end
+  vim.fn.writefile(around(vim.fn.readfile(a .. '/file.txt')), a .. '/file.txt')
+  resolver.open('file.txt', alice); action('l')
+  save_resolver_and_stop()
+  equal(vim.split(command(a, { 'show', ':file.txt' }), '\n'), around({ 'main side' }), 'Lines around the conflict are staged unchanged')
+  equal(alice.repository_state().conflicts, {}, 'File is resolved')
+  resolver.close()
+end)
 test('conflict resolver refuses truncated markers and leaves the real merge unresolved', function()
   local alice = resolver_conflict('diff3', 'merge')
   local resolver = require('mylazygit.conflict')
