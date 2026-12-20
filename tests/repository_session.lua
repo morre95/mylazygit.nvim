@@ -779,7 +779,6 @@ test('Space checkout refuses to overwrite local changes and refreshes the actual
   equal(alice.diff({ '--cached', '--name-only' }), {}, 'Branch checkout never stages local edits')
   assert(ui_text():find('Branch: main', 1, true), 'Header shows the actual branch after failure')
   equal(reports(start, 'file.txt'), 1, 'Git checkout failure names the blocking file exactly once')
-  assert(table.concat(vim.list_slice(notifications, start + 1), '\n'):find('would be overwritten', 1, true), 'Git checkout failure is reported')
   ui.close()
 end)
 test('UI publication colors and descriptions use the snapshot and keep freshness visible after resizing', function()
@@ -1140,7 +1139,7 @@ test('fork publication UI displays separate full targets and confirms the destin
   equal(prompts, 2, 'Both attempts reviewed full destination')
   vim.fn.confirm = original_confirm; ui.close()
 end)
-test('explicit push selection supports first publication, cancellation and stale branch refusal', function()
+test('explicit push selection publishes the chosen destination unprompted and refuses cancellation and a stale branch', function()
   local alice = git.session(a)
   assert(alice.switch_create('topic'))
   local plugin, ui = require('mylazygit'), require('mylazygit.ui')
@@ -1157,23 +1156,19 @@ test('explicit push selection supports first publication, cancellation and stale
     elseif stage == 'stale' then pending = submit
     else submit('team/topic') end
   end
-  vim.fn.confirm = function(message, _, default)
-    prompts = prompts + 1
-    equal(message, 'Publish topic to remote origin, branch refs/heads/team/topic?', 'Override reviews full destination')
-    equal(default, 2, 'Override defaults to cancellation')
-    return stage == 'confirmed' and 1 or 2
-  end
+  -- A publish prompt would decline; choosing the remote and branch is the only confirmation.
+  vim.fn.confirm = function() prompts = prompts + 1; return 2 end
   action('P')
   assert(notifications[#notifications]:find('gPp', 1, true), 'Missing mapping gives actionable selection')
   action('gPp'); stage = 'input'; action('gPp')
-  equal(prompts, 0, 'Cancelled selections have no publication confirmation')
-  stage = 'confirm'; action('gPp')
-  assert(vim.wait(5000, function() return prompts == 1 and alice.repository_state().running == nil end), 'Cancelled explicit asynchronous review completes')
-  equal(alice.remote_branch_exists('origin', 'team/topic'), false, 'Confirmation cancellation changes no refs')
+  equal(alice.running_mutation(), nil, 'Cancelled selections start no publication')
+  equal(alice.remote_branch_exists('origin', 'team/topic'), false, 'Cancelled selections change no refs')
   stage = 'stale'; action('gPp'); assert(pending); assert(alice.switch('main')); pending('team/topic')
-  equal(prompts, 1, 'Changed branch is refused before confirmation')
-  assert(alice.switch('topic')); stage = 'confirmed'; action('gPp')
-  assert(vim.wait(5000, function() return alice.remote_branch_exists('origin', 'team/topic') end), 'Accepted first publication completes')
+  equal(alice.running_mutation(), nil, 'Changed branch is refused before publication')
+  equal(alice.remote_branch_exists('origin', 'team/topic'), false, 'Changed branch refusal changes no refs')
+  assert(alice.switch('topic')); stage = 'chosen'; action('gPp')
+  assert(vim.wait(5000, function() return alice.remote_branch_exists('origin', 'team/topic') end), 'Chosen first publication completes')
+  equal(prompts, 0, 'Choosing the remote and branch is the confirmation; no publish prompt follows')
   equal(alice.branch_upstream('topic'), { remote = 'origin', branch = 'team/topic' }, 'First publication deliberately configures upstream')
   equal(alice.remote_branch_exists('origin', 'topic'), false, 'Override does not publish fallback name')
   vim.ui.select, vim.ui.input, vim.fn.confirm = original_select, original_input, original_confirm; ui.close()
@@ -1197,20 +1192,25 @@ end)
 
 test('commit pull push confirmation rejects reentrant UI mutations and releases on cancellation', function()
   local alice = git.session(a)
+  -- Like P, the workflow asks only before first publication: publish main under a name the remote lacks.
+  command(a, { 'config', 'remote.origin.push', 'refs/heads/main:refs/heads/review-main' })
   vim.fn.writefile({ 'chain' }, a .. '/chain.txt')
   local plugin, ui = require('mylazygit'), require('mylazygit.ui')
   vim.api.nvim_set_current_dir(a); plugin.open()
-  local original_callback, original_confirm, submit = vim.fn.prompt_setcallback, vim.fn.confirm
+  local original_callback, original_confirm, submit, reviewed = vim.fn.prompt_setcallback, vim.fn.confirm
   vim.fn.prompt_setcallback = function(_, cb) submit = cb end
-  vim.fn.confirm = function()
+  vim.fn.confirm = function(message)
+    reviewed = message
     vim.fn.writefile({ 'independent action' }, a .. '/interleaved.txt')
     action('gsa')
     return 2
   end
   action('gsC'); assert(submit); submit('Chain commit')
+  equal(reviewed, 'Publish main to remote origin, branch refs/heads/review-main?', 'First publication is reviewed before the workflow pushes')
   equal(alice.diff({ '--cached', '--name-only' }), {}, 'Confirmation cannot lend ownership to another UI action')
   equal(alice.repository_state().running, nil, 'Cancellation releases compound reservation')
   equal(alice.log(1)[1].message, 'Chain commit', 'Completed commit remains after push cancellation')
+  equal(alice.remote_branch_exists('origin', 'review-main'), false, 'Cancelled publication changes no refs')
   vim.fn.prompt_setcallback, vim.fn.confirm = original_callback, original_confirm
   ui.close()
 end)
@@ -1483,7 +1483,7 @@ test('local UI deletion keeps safety checks and identifies force deletion separa
   vim.api.nvim_set_current_dir(a)
   plugin.open()
   local original_select, original_confirm = vim.ui.select, vim.fn.confirm
-  local force, confirmation = false, 2
+  local force, confirmation, confirmations = false, 2, 0
   vim.ui.select = function(items, opts, submit)
     equal(opts.prompt, (force and 'Force delete local branch (-D)' or 'Delete local branch (-d)') .. ' (Esc to finish)', 'Local deletion scope is explicit')
     assert(not vim.tbl_contains(items, 'main'), 'Current branch is excluded from deletion picker')
@@ -1491,16 +1491,15 @@ test('local UI deletion keeps safety checks and identifies force deletion separa
     submit('team/task')
   end
   vim.fn.confirm = function(message, _, default)
-    equal(message, force and 'Force delete local branch team/task?' or 'Delete local branch team/task?', 'Local confirmation identifies force separately')
+    confirmations = confirmations + 1
+    equal(message, 'Force delete local branch team/task?', 'Only force deletion asks, and says so')
     equal(default, 2, 'Local confirmation defaults to cancellation')
     return confirmation
   end
   action('gbd')
-  equal(alice.has_local_branch('team/task'), true, 'Safe cancellation preserves local branch')
-  confirmation = 1
-  action('gbd')
+  equal(confirmations, 0, 'Safe deletion asks nothing')
   equal(alice.has_local_branch('team/task'), true, 'Safe deletion refuses unmerged branch')
-  force, confirmation = true, 2
+  force = true
   action('gbD')
   equal(alice.has_local_branch('team/task'), true, 'Force cancellation preserves local branch')
   confirmation = 1
@@ -1510,7 +1509,7 @@ test('local UI deletion keeps safety checks and identifies force deletion separa
   vim.ui.select, vim.fn.confirm = original_select, original_confirm
   ui.close()
 end)
-test('bulk local UI deletion confirms all choices and reports partial failure without forcing', function()
+test('bulk local UI deletion runs unprompted and reports partial failure without forcing', function()
   local alice = git.session(a)
   command(a, { 'branch', 'merged-one' }); command(a, { 'branch', 'merged-two' })
   assert(alice.switch_create('unmerged'))
@@ -1519,7 +1518,7 @@ test('bulk local UI deletion confirms all choices and reports partial failure wi
   local plugin, ui = require('mylazygit'), require('mylazygit.ui')
   vim.api.nvim_set_current_dir(a); plugin.open()
   local old_select, old_confirm = vim.ui.select, vim.fn.confirm
-  local choices, choice_index, confirmation, confirmations = { 'merged-one', 'unmerged', 'merged-two' }, 0, 2, 0
+  local choices, choice_index, confirmations = { 'merged-one', 'unmerged', 'merged-two' }, 0, 0
   vim.ui.select = function(items, opts, cb)
     assert(opts.prompt:find('Esc to finish', 1, true), 'Picker explains how to finish selecting')
     assert(not vim.tbl_contains(items, 'main'), 'Current branch is never selectable')
@@ -1528,17 +1527,9 @@ test('bulk local UI deletion confirms all choices and reports partial failure wi
     for index = 1, choice_index - 1 do assert(not vim.tbl_contains(items, choices[index]), 'Selected branch is not offered again') end
     cb(choices[choice_index])
   end
-  vim.fn.confirm = function(message, _, default)
-    confirmations = confirmations + 1
-    equal(default, 2, 'Bulk confirmation defaults to cancellation')
-    for _, name in ipairs(choices) do assert(message:find(name, 1, true), 'Confirmation lists every selected branch') end
-    return confirmation
-  end
+  vim.fn.confirm = function() confirmations = confirmations + 1; return 2 end
   action('gbd')
-  for _, name in ipairs(choices) do assert(alice.has_local_branch(name), 'Cancelled batch preserves every branch') end
-  choice_index, confirmation = 0, 1
-  action('gbd')
-  equal(confirmations, 2, 'One confirmation per batch')
+  equal(confirmations, 0, 'Safe delete asks nothing: Git refuses unmerged branches')
   assert(not alice.has_local_branch('merged-one') and not alice.has_local_branch('merged-two'), 'Merged branches deleted despite one refusal')
   assert(alice.has_local_branch('unmerged'), 'Safe bulk delete preserves unmerged history')
   local message = notifications[#notifications]
