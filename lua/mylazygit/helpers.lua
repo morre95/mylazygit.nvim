@@ -93,7 +93,8 @@ function M.centered_input(opts, on_confirm)
 	if opts.default and opts.default ~= "" then
 		vim.defer_fn(function()
 			if vim.api.nvim_buf_is_valid(buf) then
-				vim.api.nvim_feedkeys(opts.default, "n", false)
+				-- The text is literal: escape the byte Neovim reserves for key codes, which UTF-8 text may hold.
+				vim.api.nvim_feedkeys(opts.default, "n", true)
 			end
 		end, 10)
 	end

@@ -2743,6 +2743,20 @@ test('amend keeps the rest of the message when the subject line is accepted or c
   vim.fn.confirm, vim.fn.prompt_setcallback = old_confirm, old_prompt
   ui.close()
 end)
+test('input prompt pre-fills text outside ASCII unchanged', function()
+  local default, received = 'Tidy – “names” … åäö’s', nil
+  local original_defer = vim.defer_fn
+  -- Queue the default text at once instead of after a delay.
+  vim.defer_fn = function(fn) fn() end
+  require('mylazygit.helpers').centered_input({ prompt = 'Message', default = default }, function(input) received = input end)
+  vim.defer_fn = original_defer
+  -- The open prompt is in insert mode before the queued text arrives; then confirm with Enter.
+  vim.api.nvim_feedkeys('A', 'ni', false)
+  vim.api.nvim_feedkeys('\r', 'x', false)
+  -- Running the queued keys makes Neovim forget its last message is unfinished; end that line for the runner.
+  io.stderr:write('\n')
+  equal(received, default, 'Pre-filled text reaches the callback unchanged')
+end)
 test('cleanup squash hook failure restores original index and preserves formatter output', function()
   local alice = git.session(a)
   assert(alice.switch_create('topic')); command(a, { 'push', '-u', 'origin', 'topic' })
