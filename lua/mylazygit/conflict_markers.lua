@@ -25,6 +25,9 @@ function M.parse(content, marker_size)
   end
   for i, line in ipairs(lines) do
     local kind, width, label, valid_label = marker(line)
+    -- Outside a conflict only a full-width run is a marker: a heading underline such as
+    -- "=====" or a prompt such as ">>> " is ordinary content.
+    if kind and not current and width ~= marker_size then kind = nil end
     if kind then
       if not valid_label then return malformed(i) end
       if not current then

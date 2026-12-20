@@ -767,7 +767,8 @@ local function squash_commits()
 		return
 	end
 
-	local entries = git.log(config.max_commit_lines)
+	-- Row N must be HEAD~(N-1): squash counts commits along the first-parent line.
+	local entries = git.first_parent_log(config.max_commit_lines)
 	if vim.tbl_isempty(entries) then
 		notify("No commits found to squash", vim.log.levels.WARN)
 		return
@@ -1610,14 +1611,17 @@ local function amend_commit()
 
 	local target = review_cleanup("amend")
 	if not target then return end
-	local entries = git.log(1)
-	local default_msg = (entries[1] and entries[1].message) or ""
+	local message, diagnostics = git.head_message()
+	if not message then notify(table.concat(diagnostics, "\n"), vim.log.levels.ERROR); return end
+	local subject = table.remove(message, 1) or ""
 
-	inputs.centered_input({ prompt = "Amend message", title = "Amend Commit", default = default_msg }, function(msg)
+	inputs.centered_input({ prompt = "Amend message", title = "Amend Commit", default = subject }, function(msg)
 		if not msg then
 			return
 		end
-		execute_cleanup(target, msg)
+		-- The prompt edits the subject line only; the rest of the message stays with the commit.
+		local unchanged = vim.trim(msg) == "" or msg == subject
+		execute_cleanup(target, not unchanged and table.concat(vim.list_extend({ msg }, message), "\n") or nil)
 	end)
 end
 
@@ -1894,7 +1898,7 @@ keymap_mappings = {
 		group = "Commits",
 		rhs = squash_commits,
 		desc = "Squash commits",
-		explain = "Combine recent commits into one, including existing staged changes. Select the oldest included commit (the root cannot be included), explicitly choose private cleanup or Rewrite for published history, then edit the message.\nUnknown publication evidence and protected published branches are refused. Cancellation preserves refs and index; a failed commit restores the original branch tip and staged work. Publish private work with P; published cleanup uses gPF with the pre-cleanup reviewed lease.",
+		explain = "Combine recent commits into one, including existing staged changes. Select the oldest included commit (the root cannot be included); the list follows the branch's own line of history, and commits a merge brought in are squashed with their merge commit. Explicitly choose private cleanup or Rewrite for published history, then edit the message.\nUnknown publication evidence and protected published branches are refused. Cancellation preserves refs and index; a failed commit restores the original branch tip and staged work. Publish private work with P; published cleanup uses gPF with the pre-cleanup reviewed lease.",
 	},
 	{
 		lhs = "gct",
@@ -1915,7 +1919,7 @@ keymap_mappings = {
 		group = "Commits",
 		rhs = amend_commit,
 		desc = "Amend commit",
-		explain = "Modify the latest commit and include existing staged changes. Explicitly choose private amend or Rewrite for published history before editing the pre-filled message.\nUnknown publication evidence and protected published branches are refused. Cancellation changes no refs or index. Publish private work with P; published cleanup retains its reviewed remote expectation for gPF, even after a fetch.",
+		explain = "Modify the latest commit and include existing staged changes. Explicitly choose private amend or Rewrite for published history before editing the pre-filled subject line; the rest of the message is kept.\nUnknown publication evidence and protected published branches are refused. Cancellation changes no refs or index. Publish private work with P; published cleanup retains its reviewed remote expectation for gPF, even after a fetch.",
 	},
 
 	-- Remote operations

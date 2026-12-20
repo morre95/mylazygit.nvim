@@ -91,8 +91,8 @@ Key | Action
 `gsp` | Pull with rebase (same behavior as `p`)
 `c` | Commit staged changes
 `aic` | Generate AI commit message from staged diff and commit (OpenRouter)
-`A` | Review and amend latest commit (includes staged changes)
-`gss` | Review and squash a range of recent commits into one
+`A` | Review and amend latest commit (includes staged changes; the prompt edits the subject line and keeps the rest of the message)
+`gss` | Review and squash a range of recent commits into one (the list follows the branch's own line of history; commits a merge brought in go with their merge commit)
 `gct` | Temporarily detach and checkout selected commit
 `gcr` | Return to branch/commit from temporary checkout
 `p` | Pull with rebase from the current branch upstream (full remote source ref)
@@ -143,7 +143,7 @@ The remote deletion picker supports exactly one standard fetch mapping per confi
 
 The left pane shows **theirs**, the right pane shows **ours**, and the middle pane previews the resulting file. Pane titles retain Git's marker labels and the information panel names the active operation. During a merge, ours is the local side and theirs is the incoming side. During a rebase, **ours is the rebased base** (upstream plus commits already replayed) and **theirs is the commit currently being replayed**.
 
-Merge, diff3 and zdiff3 markers are supported, including `conflict-marker-size` attributes. The common ancestor in diff3/zdiff3 remains separate from both choices and appears only in unresolved result previews. Shared context moved outside zdiff3 markers stays in the result. Malformed markers, binary conflicts and delete/modify conflicts remain unresolved with a diagnostic; resolve those externally and stage the intended result explicitly.
+Merge, diff3 and zdiff3 markers are supported, including `conflict-marker-size` attributes. The common ancestor in diff3/zdiff3 remains separate from both choices and appears only in unresolved result previews. Shared context moved outside zdiff3 markers stays in the result. Outside a conflict only a run of the full marker width is a marker, so lines such as `=====` or `>>> ` stay as content. Malformed markers, binary conflicts and delete/modify conflicts remain unresolved with a diagnostic; resolve those externally and stage the intended result explicitly.
 
 Key | Action
 --- | ---
