@@ -1338,7 +1338,8 @@ function M.fetch_and_switch_remote(remote_branch)
 end
 
 function M.branches()
-	local ok, output = system({ "branch", "--format", "%(refname)" })
+	-- for-each-ref lists branches only; "git branch" adds an entry for a detached HEAD.
+	local ok, output = system({ "for-each-ref", "--format=%(refname)", "refs/heads" })
 	if not ok then
 		return {}
 	end
