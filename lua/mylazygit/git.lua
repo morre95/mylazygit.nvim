@@ -1561,6 +1561,14 @@ function M.log(limit)
 	return entries
 end
 
+--- The complete message of the newest commit, one entry per line.
+function M.head_message()
+	local ok, output = system({ "log", "--max-count=1", "--pretty=format:%B" })
+	if not ok then return nil, output end
+	while output[#output] == "" do table.remove(output) end
+	return output
+end
+
 function M.branch_log(branch, limit)
 	if not branch or branch == "" then
 		return {}

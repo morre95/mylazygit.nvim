@@ -2724,6 +2724,25 @@ test('cleanup UI cancels amend squash and rebase without changing refs or staged
   vim.fn.confirm, vim.ui.select, vim.ui.input, vim.fn.prompt_setcallback = old_confirm, old_select, old_input, old_prompt
   ui.close()
 end)
+test('amend keeps the rest of the message when the subject line is accepted or changed', function()
+  local alice = git.session(a)
+  vim.fn.writefile({ 'topic' }, a .. '/topic.txt'); assert(alice.stage('topic.txt'))
+  command(a, { 'commit', '-m', 'Subject', '-m', 'Body line one\nBody line two', '-m', 'Refs: #12' })
+  local message = command(a, { 'log', '-1', '--format=%B' })
+  local plugin, ui = require('mylazygit'), require('mylazygit.ui')
+  vim.api.nvim_set_current_dir(a); plugin.open()
+  local old_confirm, old_prompt, submit = vim.fn.confirm, vim.fn.prompt_setcallback
+  vim.fn.confirm = function() return 1 end
+  vim.fn.prompt_setcallback = function(_, cb) submit = cb end
+  vim.fn.writefile({ 'more' }, a .. '/more.txt'); assert(alice.stage('more.txt'))
+  action('A'); assert(submit); submit('Subject')
+  equal(command(a, { 'log', '-1', '--format=%B' }), message, 'Accepting the pre-filled subject keeps the whole message')
+  equal(alice.diff({ '--cached', '--name-only' }), {}, 'Staged change joins the amended commit')
+  submit = nil; action('A'); assert(submit); submit('New subject')
+  equal(command(a, { 'log', '-1', '--format=%B' }), 'New subject' .. message:sub(#'Subject' + 1), 'A changed subject keeps the body and trailers')
+  vim.fn.confirm, vim.fn.prompt_setcallback = old_confirm, old_prompt
+  ui.close()
+end)
 test('cleanup squash hook failure restores original index and preserves formatter output', function()
   local alice = git.session(a)
   assert(alice.switch_create('topic')); command(a, { 'push', '-u', 'origin', 'topic' })
